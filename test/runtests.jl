@@ -12,6 +12,7 @@ using Test
         @test unique["u"] == Dict("1" => 1.0, "2" => 0.0)
         @test unique["r"]["1,2"] == unique["s"]["1,2"] == 0.0
         @test unique["leak"] ≈ 0.0 atol=1e-12
+        @test unique["total"] ≈ log(2)
 
         xor_target = mod.(x1 .+ x2, 2)
         xor_result = surd(xor_target, agents, SURD.Histogram(); log=true)
@@ -24,6 +25,7 @@ using Test
         @test all(iszero, values(independent["u"]))
         @test independent["r"]["1,2"] == independent["s"]["1,2"] == 0.0
         @test independent["leak"] ≈ 1.0
+        @test iszero(independent["total"])
         @test ismissing(surd(zeros(16), agents, SURD.Histogram())["leak"])
         @test_throws MethodError surd(x1, agents)
 
@@ -64,7 +66,8 @@ using Test
                     @test result[label][key] ≈ value / I_total atol=1e-12
                 end
             end
-            @test Set(keys(result)) == Set(("u", "r", "s", "leak"))
+            @test Set(keys(result)) == Set(("u", "r", "s", "leak", "total"))
+            @test result["total"] ≈ I_total atol=1e-12
             @test sum(sum(values(result[label])) for label in ("u", "r", "s")) ≈ 1.0
             @test result["leak"] ≈ exp(-2 * I_total)
         end
@@ -81,6 +84,7 @@ using Test
             result = surd([0.0, 1.0], ([0.0, 0.5],), SURD.kNN(1))
             @test result["u"]["1"] ≈ 0.0 atol=1e-12
             @test result["leak"] == 1.0
+            @test iszero(result["total"])
 
             # The third observation averages a local score of -1/2. The
             # other two averages are zero, so the total after correction is zero.

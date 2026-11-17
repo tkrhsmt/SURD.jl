@@ -63,7 +63,8 @@ Decompose the information provided by the tuple of scalar series `agents`
 about the scalar series `target`. Series must be aligned and have equal length.
 
 Returns dictionaries `"u"`, `"r"`, and `"s"` of component fractions. If there
-is no information to apportion, all fractions are zero. The `"leak"` is
+is no information to apportion, all fractions are zero. The `"total"` is
+the estimated total information before normalization, in nats. The `"leak"` is
 the conditional entropy divided by the target entropy, or `missing` if
 the target entropy is zero.
 """
@@ -203,7 +204,7 @@ function surd(
         end
     end
 
-    return Dict("u" => I_u_dict, "s" => I_s_dict, "r" => I_r_dict, "leak" => H_leak_norm)
+    return Dict("u" => I_u_dict, "s" => I_s_dict, "r" => I_r_dict, "leak" => H_leak_norm, "total" => I_total)
 end
 
 """
@@ -224,12 +225,13 @@ Decompose information for aligned real-valued observations. Each series is a
 vector for scalar observations or a matrix with one observation per column
 for vector-valued observations. The tuple `agents` has one series per agent.
 
-Returns component fractions in dictionaries `"u"`, `"r"`, and `"s"`, and
-the remaining entropy power fraction `"leak"`. The component fractions
+Returns component fractions in dictionaries `"u"`, `"r"`, and `"s"`,
+the remaining entropy power fraction `"leak"`, and the estimated total
+information before normalization in nats as `"total"`. The component fractions
 sum to one when their estimated total is positive. The leak is
-`exp(-2 * I_total / d_Y)`, where `I_total` is the total before normalization
-in nats and `d_Y` is the target dimension. When the estimated total is zero,
-all component fractions are zero and the leak is one.
+`exp(-2 * I_total / d_Y)`, where `I_total` is the returned total and `d_Y`
+is the target dimension. When the estimated total is zero, all component
+fractions are zero and the leak is one.
 
 The neighborhood in joint space excludes the queried observation. Its radius
 is reused for strict counts in projected spaces and for averaging local
@@ -430,7 +432,7 @@ function surd(
         end
     end
 
-    return Dict("u" => I_u_dict, "s" => I_s_dict, "r" => I_r_dict, "leak" => H_leak)
+    return Dict("u" => I_u_dict, "s" => I_s_dict, "r" => I_r_dict, "leak" => H_leak, "total" => I_total)
 end
 
 function point_matrix(series)

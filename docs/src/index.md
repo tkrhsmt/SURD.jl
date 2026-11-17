@@ -65,10 +65,11 @@ continuous = surd(Q1[2:end], (Q1[1:end-1], Q2[1:end-1]), SURD.kNN(; k=5))
 ```
 
 Both methods return the component fractions under `"u"`, `"r"`, and `"s"`,
-and the leak under `"leak"`. The component fractions sum to one when the
-estimated total is positive. If the total is zero, all component fractions
-are zero. The kNN leak is `exp(-2 * I_total / d_Y)`, computed using the
-total before normalization in nats and the target dimension `d_Y`.
+the leak under `"leak"`, and the estimated total information before
+normalization in nats under `"total"`. The component fractions sum to one
+when the estimated total is positive. If the total is zero, all component
+fractions are zero. The kNN leak is `exp(-2 * I_total / d_Y)`, computed
+using the returned total `I_total` and the target dimension `d_Y`.
 
 ## Visualization
 
