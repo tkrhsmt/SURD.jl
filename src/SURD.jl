@@ -5,9 +5,10 @@ using .Utils
 import StatsBase
 using StatsBase: fit, mean
 using NearestNeighbors: Chebyshev, KDTree, inrange!, knn, nn
+using SparseArrays: sparsevec
 using SpecialFunctions: digamma
 
-export surd
+export surd, surd_state, surd_state_from_grid
 export surd_plot
 
 function surd_plot end
@@ -435,17 +436,175 @@ function surd(
     return Dict("u" => I_u_dict, "s" => I_s_dict, "r" => I_r_dict, "leak" => H_leak, "total" => I_total)
 end
 
-function point_matrix(series)
-    points = if series isa AbstractVector{<:Real}
-        reshape(collect(Float64, series), 1, :)
-    elseif series isa AbstractMatrix{<:Real}
-        Matrix{Float64}(series)
+"""
+    surd_state(target, agents, SURD.Histogram(); log=false, weighted=true, signed=false, pdf=false)
+
+Decompose the information at each aligned observation into redundant (`"r"`),
+unique (`"u"`), and synergistic (`"s"`) contributions in nats. Each component
+dict uses the same agent keys as `surd`, e.g. `result["s"]["1,2"][i]` is the
+synergy of agents 1 and 2 at observation `i`. Observations in the same joint
+histogram bin have the same values.
+
+By default, returns the positive part of each log increment times the joint
+bin probability (Eq. 6, before summing over other agent states). Set
+`weighted=false` for the local increments without the bin probability, and
+`signed=true` to keep negative increments as well. The mean of the signed,
+unweighted values for each component recovers its unnormalized `surd` value.
+
+With `pdf=true`, each component is a sparsely stored array indexed by joint
+histogram bin. The `"edges"` tuple gives the bin edges in `(target, agents...)`
+order. Empty bins hold zero.
+"""
+function surd_state(
+    target::AbstractVector,
+    agents::Tuple,
+    method::Histogram;
+    log::Bool=false,
+    weighted::Bool=true,
+    signed::Bool=false,
+    pdf::Bool=false,
+)
+    isempty(target) && throw(ArgumentError("target must contain at least one observation"))
+    isempty(agents) && throw(ArgumentError("at least one agent is required"))
+    all(a -> a isa AbstractVector && length(a) == length(target), agents) ||
+        throw(ArgumentError("histogram agents must be vectors with the same length as target"))
+    agents_dimension = length(agents)
+    data = (target, agents...)
+    all(series -> all(x -> x isa Real && isfinite(x), series), data) ||
+        throw(ArgumentError("histogram observations must be finite real numbers"))
+
+    nbins = method.nbins
+    p_full = if isnothing(nbins)
+        fit(StatsBase.Histogram, data)
     else
-        throw(ArgumentError("each series must be a real vector or a real matrix with observations in columns"))
+        edges = map(series -> histogram_edges(series, nbins), data)
+        fit(StatsBase.Histogram, data, edges)
     end
-    size(points, 1) > 0 || throw(ArgumentError("each series must have at least one coordinate"))
-    all(isfinite, points) || throw(ArgumentError("observations must be finite"))
-    return points
+    weights = p_full.weights
+    pdf_target = vec(sum(weights; dims=2:ndims(weights))) ./ length(target)
+    states = findall(!iszero, weights)
+    counts = weights[states]
+    state_weight = weighted ? counts ./ length(target) : ones(length(states))
+    groups = [Int[] for _ in pdf_target]
+    for (i, state) in enumerate(states)
+        push!(groups[state[1]], i)
+    end
+
+    comb = prob_combination(agents_dimension)
+    comb_keys = map(v -> map(u -> join(u, ","), v), comb)
+    MI_state = map(comb) do v
+        map(u -> Utils.particular_states_mutual_info(weights, states, pdf_target, u), v)
+    end
+    components(keys) = Dict{String,Vector{Float64}}(key => zeros(length(states)) for key in keys)
+    I_u = components(comb_keys[1])
+    I_r = components(Iterators.flatten(comb_keys[2:end]))
+    I_s = components(keys(I_r))
+    prev = zeros(length(states))
+
+    function assign!(I, next, idx)
+        for i in idx
+            tmp = next[i] - prev[i]
+            I[i] = state_weight[i] * (signed ? tmp : max(0.0, tmp))
+            prev[i] = next[i]
+        end
+    end
+
+    for idx in groups
+        isempty(idx) && continue
+        # Rank subsets by specific mutual information for this target bin.
+        pdf_state = counts[idx] ./ sum(counts[idx])
+        MI = map(v -> map(u -> sum(pdf_state .* u[idx]), v), MI_state)
+        sort_num = sortperm(MI[1])
+        num = copy(comb[end][end]) # full set of agents
+        for agent in sort_num[1:end-1]
+            assign!(I_r[join(num, ",")], MI_state[1][agent], idx)
+            num = setdiff(num, agent)
+        end
+        agent = sort_num[end]
+        assign!(I_u[comb_keys[1][agent]], MI_state[1][agent], idx)
+        ΔI = MI[1][agent]
+        for dim in 2:agents_dimension
+            for num2 in sortperm(MI[dim])
+                # Equal specific scores can still differ at individual states.
+                MI[dim][num2] >= ΔI || continue
+                assign!(I_s[comb_keys[dim][num2]], MI_state[dim][num2], idx)
+                ΔI = MI[dim][num2]
+            end
+        end
+    end
+
+    log && println("SURD states: $(length(target)) observations, $(length(states)) occupied joint bins")
+    result = Dict("u" => I_u, "s" => I_s, "r" => I_r)
+    if pdf
+        linear_bins = LinearIndices(weights)[states]
+        function bin_grid(scores)
+            nonzero = findall(!iszero, scores)
+            entries = sparsevec(linear_bins[nonzero], scores[nonzero], length(weights))
+            return reshape(entries, size(weights))
+        end
+        grid = Dict{String,Any}("edges" => p_full.edges)
+        for (label, terms) in result
+            grid[label] = Dict(key => bin_grid(scores) for (key, scores) in terms)
+        end
+        return grid
+    end
+
+    state_index = Dict(state => i for (i, state) in enumerate(states))
+    point_index = [state_index[CartesianIndex(StatsBase.binindex(p_full, q))] for q in zip(data...)]
+    for terms in values(result), (key, scores) in terms
+        terms[key] = scores[point_index]
+    end
+    return result
+end
+
+"""
+    surd_state_from_grid(grid, target, agents)
+    surd_state_from_grid(grid, points)
+
+Look up the components of `surd_state(...; pdf=true)` for new observations.
+Pass aligned target and agent vectors, a vector of coordinate tuples or
+vectors, or a matrix with one observation per column. Coordinates follow
+the order `(target, agents...)`.
+
+Each component is a vector in query order. Bins include their lower edge
+and exclude their upper edge. An empty bin gives zero and a point outside
+the grid gives `missing`. Coordinates must be finite real numbers.
+"""
+function surd_state_from_grid(grid::AbstractDict, target::AbstractVector, agents::Tuple)
+    all(a -> a isa AbstractVector && length(a) == length(target), agents) ||
+        throw(DimensionMismatch("each agent must be a vector with the same length as target"))
+    return lookup_grid_points(grid, zip(target, agents...), 1 + length(agents))
+end
+
+function surd_state_from_grid(grid::AbstractDict, points::AbstractMatrix)
+    return lookup_grid_points(grid, eachcol(points), size(points, 1))
+end
+
+function surd_state_from_grid(grid::AbstractDict, points::AbstractVector)
+    return lookup_grid_points(grid, points)
+end
+
+function lookup_grid_points(grid, points, ncoords=nothing)
+    edges = get(grid, "edges") do
+        throw(ArgumentError("expected a grid returned by surd_state(...; pdf=true)"))
+    end
+    isnothing(ncoords) || ncoords == length(edges) ||
+        throw(DimensionMismatch("expected $(length(edges)) coordinates per point, got $ncoords"))
+    linear_bins = LinearIndices(map(e -> length(e) - 1, edges))
+    bins = map(points) do point
+        length(point) == length(edges) ||
+            throw(DimensionMismatch("expected $(length(edges)) coordinates per point, got $(length(point))"))
+        indices = map(edges, Tuple(point)) do edge, x
+            x isa Real && isfinite(x) || throw(ArgumentError("coordinates must be finite real numbers"))
+            # Numeric ordering puts -0.0 and +0.0 in the same left-closed bin.
+            searchsortedlast(edge, x; lt=(<))
+        end
+        return get(linear_bins, CartesianIndex(indices), 0)
+    end
+
+    at_bins(scores) = [get(scores, bin, missing) for bin in bins]
+    return Dict(label => Dict(key => at_bins(scores) for (key, scores) in grid[label])
+                for label in ("u", "s", "r"))
 end
 
 end

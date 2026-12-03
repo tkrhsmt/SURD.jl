@@ -44,6 +44,84 @@ using Test
         end
     end
 
+    @testset "SURD states" begin
+        # Two target bins with joint counts ordered by (x1, x2) = 00, 01, 10, 11.
+        # Both target bins rank x1 below x2, even where x1 is more informative locally.
+        counts = (6, 1, 3, 2, 1, 4, 2, 5)
+        rows = [i for (i, n) in enumerate(counts) for _ in 1:n]
+        target = repeat([0, 1]; inner=4)[rows]
+        agents = (repeat([0, 0, 1, 1], 2)[rows], repeat([0, 1, 0, 1], 2)[rows])
+        method = SURD.Histogram(2)
+        result = surd_state(target, agents, method)
+        @test result["r"]["1,2"][1:6] ≈ fill(log(7/6) / 4, 6)
+        @test result["u"]["2"][1] ≈ log(9/7) / 4
+        @test result["s"]["1,2"][1] ≈ log(8/7) / 4
+        @test result["r"]["1,2"][7] ≈ log(7/6) / 24
+        @test result["u"]["2"][7] == result["s"]["1,2"][7] == 0.0
+        @test all(iszero, result["u"]["1"])
+
+        signed = surd_state(target, agents, method; weighted=false, signed=true)
+        @test signed["u"]["2"][7] ≈ log(3/7)
+        @test signed["s"]["1,2"][7] ≈ log(4/5)
+        aggregate = surd(target, agents, method)
+        for label in ("r", "u", "s"), (key, values) in signed[label]
+            @test length(values) == length(target)
+            @test sum(values) / length(values) ≈ aggregate[label][key] * aggregate["total"] atol=1e-12
+        end
+
+        x1 = repeat([0, 1]; inner=4)
+        x2 = repeat([0, 0, 1, 1], 2)
+        x3 = repeat([0, 1], 4)
+        parity = surd_state(mod.(x1 .+ x2 .+ x3, 2), (x1, x2, x3), SURD.Histogram())
+        @test parity["s"]["1,2,3"] ≈ fill(log(2) / 8, 8)
+        @test all(iszero, parity["s"]["1,2"])
+        @test all(v -> all(iszero, v), values(parity["r"]))
+
+        single = surd_state(x1, (x1,), method; weighted=false)
+        @test single["u"]["1"] ≈ fill(log(2), 8)
+        @test isempty(single["r"]) && isempty(single["s"])
+
+        @testset "Joint histogram output" begin
+            grid = surd_state(target, agents, method; pdf=true)
+            bins = [CartesianIndex(map(searchsortedlast, grid["edges"], q)) for q in zip(target, agents...)]
+            @test size(grid["s"]["1,2"]) == Tuple(length(e) - 1 for e in grid["edges"]) == (2, 2, 2)
+            for (label, I) in result, (key, v) in I
+                @test grid[label][key][bins] == v
+            end
+
+            signed_grid = surd_state(target, agents, method; pdf=true, signed=true, weighted=false)
+            @test signed_grid["u"]["2"][bins[7]] ≈ log(3/7)
+
+            single_grid = surd_state(x1, (x1,), method; pdf=true)
+            @test single_grid["u"]["1"] ≈ (log(2) / 2) .* [1 0; 0 1]
+            @test isempty(single_grid["r"]) && isempty(single_grid["s"])
+
+            @testset "Evaluate new points" begin
+                @test surd_state_from_grid(grid, target, agents) == result
+                # New coordinates in the same bins as training rows 7, 1 and 7.
+                points = [(0.2, 0.1, 0.8), (0.1, 0.2, 0.3), (0.3, 0.4, 0.9)]
+                local_states = surd_state_from_grid(signed_grid, points)
+                for (label, I) in signed, (key, v) in I
+                    @test local_states[label][key] == v[[7, 1, 7]]
+                end
+
+                upper = last(single_grid["edges"][1])
+                queries = [-0.0 0.5 0.25 1.0 upper 0.2; 0.1 0.8 0.75 1.0 0.25 -0.1]
+                lookup = surd_state_from_grid(single_grid, queries)
+                v = single_grid["u"]["1"][1, 1]
+                @test isequal(lookup["u"]["1"], [v, v, 0.0, v, missing, missing])
+                @test isempty(lookup["r"]) && isempty(lookup["s"])
+
+                @test isempty(surd_state_from_grid(grid, zeros(3, 0))["s"]["1,2"])
+                @test_throws DimensionMismatch surd_state_from_grid(grid, zeros(2, 0))
+                @test_throws DimensionMismatch surd_state_from_grid(grid, [(0.2, 0.3)])
+                @test_throws DimensionMismatch surd_state_from_grid(grid, [0.1], ([0.1], [0.1, 0.2]))
+                @test_throws ArgumentError surd_state_from_grid(grid, [(0.2, NaN, 0.4)])
+                @test_throws ArgumentError surd_state_from_grid(result, points)
+            end
+        end
+    end
+
     @testset "kNN" begin
         @testset "Three agents and shared radius" begin
             y = [3, 7, 7, 8, 6, 2, 2, 0]
