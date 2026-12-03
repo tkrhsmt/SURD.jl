@@ -54,6 +54,8 @@ number of bins per variable, pass a positive integer to `SURD.Histogram`.
 result = surd(Q1[2:end], (Q1[1:end-1], Q2[1:end-1]), SURD.Histogram(; nbins=16))
 ```
 
+For per-observation contributions and lookups on a fitted histogram, see [SURD states](@ref).
+
 ## Continuous data
 
 Pass a nearest-neighbor method for continuous observations. Each vector is a
