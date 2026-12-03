@@ -1,9 +1,11 @@
 module Utils
 
 using Combinatorics
+using NearestNeighbors: inrangecount
 
 export prob_combination
 export shannon_entropy, particular_mutual_info
+export strict_neighborcount, point_matrix
 
 """
     prob_combination(n::Int)
@@ -105,6 +107,36 @@ function particular_mutual_info(p_target, p_agents, p_full, target_index, agent_
     end
 
     return I
+end
+
+# Pointwise mutual information at each occupied joint bin for one agent subset.
+function particular_states_mutual_info(weights, states, pdf_target, agent_indices)
+    non_agent_indices = setdiff(1:(ndims(weights)-1), agent_indices)
+    p_full = sum(weights; dims=non_agent_indices .+ 1)
+    p_agents = sum(p_full; dims=1)
+    return map(states) do state
+        idx = ntuple(d -> size(p_full, d) == 1 ? 1 : state[d], ndims(p_full))
+        p_cond = p_full[idx...] / p_agents[1, Base.tail(idx)...]
+        log(p_cond / pdf_target[state[1]])
+    end
+end
+
+function strict_neighborcount(tree, point, radius::AbstractFloat, self::Int)
+    radius <= 0 && return 0
+    return inrangecount(tree, point, prevfloat(radius), j -> j == self)
+end
+
+function point_matrix(series)
+    points = if series isa AbstractVector{<:Real}
+        reshape(collect(Float64, series), 1, :)
+    elseif series isa AbstractMatrix{<:Real}
+        Matrix{Float64}(series)
+    else
+        throw(ArgumentError("each series must be a real vector or a real matrix with observations in columns"))
+    end
+    size(points, 1) > 0 || throw(ArgumentError("each series must have at least one coordinate"))
+    all(isfinite, points) || throw(ArgumentError("observations must be finite"))
+    return points
 end
 
 end
